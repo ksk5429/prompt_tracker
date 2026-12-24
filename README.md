@@ -27,7 +27,7 @@ Interactive dashboard tracking Claude Code usage analytics.
 | Flows | Most common tool-to-tool transitions, session opening patterns |
 | Fingerprints | Sessions grouped by the tools they use |
 | Costs & Cache | Cache hit rate, daily output tokens by model, cache reads and writes |
-| Git Impact | Commits over time, commits matched to sessions, lines changed |
+| Git Impact | My commits over time, commits matched to sessions, lines changed |
 | Quality | Session quality score, its components, prompt length |
 
 ## Data Sources
@@ -37,7 +37,7 @@ Interactive dashboard tracking Claude Code usage analytics.
 - `~/.claude/projects/*/sessions-index.json`
 - `~/.claude/projects/*/*.jsonl`
 - `~/.claude/metrics/costs.jsonl`
-- `git log` of the folders listed in `GIT_REPOS` in `scripts/etl_git_correlate.py`; set these to your own
+- `git log` of the folders listed in `GIT_REPOS` in `scripts/etl_git_correlate.py`; set these to your own. The page counts only the commits of `OWN_AUTHORS` in `scripts/generate_interactive.py`
 
 ## Local Usage
 

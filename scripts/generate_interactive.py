@@ -19,6 +19,9 @@ PROCESSED = ROOT / "data" / "processed"
 OUT = ROOT / "dashboard" / "interactive"
 OUT.mkdir(parents=True, exist_ok=True)
 
+# One scanned folder is a clone of an open-source project: count only these authors.
+OWN_AUTHORS = ("Kyeong Sun Kim", "ksk5429")
+
 COLORS = {
     "bg": "#0d1117", "card": "#161b22", "border": "#30363d",
     "text": "#c9d1d9", "dim": "#8b949e",
@@ -119,6 +122,8 @@ def load_data():
             df = pd.read_csv(p)
             if "date" in df.columns:
                 df["date"] = pd.to_datetime(df["date"], errors="coerce")
+            if name == "git_join":
+                df = df[df["commit_author"].isin(OWN_AUTHORS)]
             data[name] = df
         else:
             data[name] = pd.DataFrame()
@@ -184,7 +189,7 @@ def compute_kpis(data):
     git_join = data.get("git_join", pd.DataFrame())
     commits_matched = 0
     if not git_join.empty:
-        commits_matched = git_join[git_join["session_id"] != ""].shape[0]
+        commits_matched = int(git_join["session_id"].notna().sum())
 
     # avg quality
     quality = data.get("session_quality", pd.DataFrame())
