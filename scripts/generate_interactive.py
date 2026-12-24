@@ -722,14 +722,14 @@ def build_git_fig(data):
                                      line=dict(color=SEQ[0], width=3)), row=1, col=1)
 
         # matched vs unmatched
-        matched = git[git["session_id"] != ""].shape[0]
-        unmatched = git[git["session_id"] == ""].shape[0]
+        matched = git["session_id"].notna().sum()
+        unmatched = git["session_id"].isna().sum()
         fig.add_trace(go.Bar(x=["Matched to Session", "No Session"],
                              y=[matched, unmatched],
                              marker_color=[SEQ[1], SEQ[2]]), row=1, col=2)
 
         # lines changed per matched session
-        matched_df = git[git["session_id"] != ""].copy()
+        matched_df = git[git["session_id"].notna()].copy()
         if not matched_df.empty:
             session_lines = matched_df.groupby("session_id").agg(
                 additions=("additions", "sum"),
