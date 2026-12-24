@@ -15,6 +15,26 @@ from datetime import datetime
 
 OUT_DIR = Path(__file__).parent.parent / "data" / "processed"
 
+# One scanned folder is a clone of an open-source project: count only these authors.
+OWN_AUTHORS = ("Kyeong Sun Kim", "ksk5429")
+
+# Claude Code writes one log line per part of an answer, and every line repeats the token
+# counts of the whole answer. These columns tell the answers apart.
+ANSWER = ("session_id", "model", "input_tokens", "output_tokens",
+          "cache_read_tokens", "cache_creation_tokens")
+
+
+def _unique(name, columns=None):
+    """Rows of a table that differ in the columns (default: in any), the first one of each.
+
+    Also drops the copies of a session whose log lies in two folders.
+    """
+    first = {}
+    with open(OUT_DIR / name, encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            first.setdefault(tuple(row[c] for c in columns or row), row)
+    return list(first.values())
+
 
 def compute_session_fingerprints():
     """Cluster sessions by tool usage distribution."""
@@ -25,9 +45,8 @@ def compute_session_fingerprints():
 
     # build tool distribution per session
     session_tools = defaultdict(Counter)
-    with open(tool_calls_path, encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            session_tools[row["session_id"]][row["tool_name"]] += 1
+    for row in _unique("jsonl_tool_calls.csv"):
+        session_tools[row["session_id"]][row["tool_name"]] += 1
 
     # define feature categories
     CATEGORIES = {
@@ -95,17 +114,16 @@ def compute_cache_efficiency():
         return
 
     daily = defaultdict(lambda: {"cache_read": 0, "cache_create": 0, "input": 0, "output": 0, "requests": 0})
-    with open(tokens_path, encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            date = row["timestamp"][:10]
-            if not date:
-                continue
-            d = daily[date]
-            d["cache_read"] += int(row.get("cache_read_tokens", 0) or 0)
-            d["cache_create"] += int(row.get("cache_creation_tokens", 0) or 0)
-            d["input"] += int(row.get("input_tokens", 0) or 0)
-            d["output"] += int(row.get("output_tokens", 0) or 0)
-            d["requests"] += 1
+    for row in _unique("jsonl_tokens.csv", ANSWER):
+        date = row["timestamp"][:10]
+        if not date:
+            continue
+        d = daily[date]
+        d["cache_read"] += int(row.get("cache_read_tokens", 0) or 0)
+        d["cache_create"] += int(row.get("cache_creation_tokens", 0) or 0)
+        d["input"] += int(row.get("input_tokens", 0) or 0)
+        d["output"] += int(row.get("output_tokens", 0) or 0)
+        d["requests"] += 1
 
     rows = []
     for date in sorted(daily):
@@ -139,19 +157,18 @@ def compute_prompt_analysis():
         return
 
     daily = defaultdict(lambda: {"lengths": [], "words": [], "count": 0, "images": 0})
-    with open(msgs_path, encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            date = row["timestamp"][:10]
-            if not date:
-                continue
-            d = daily[date]
-            d["count"] += 1
-            length = int(row.get("prompt_length", 0) or 0)
-            words = int(row.get("prompt_words", 0) or 0)
-            d["lengths"].append(length)
-            d["words"].append(words)
-            if row.get("has_image") == "True":
-                d["images"] += 1
+    for row in _unique("jsonl_messages.csv"):
+        date = row["timestamp"][:10]
+        if not date:
+            continue
+        d = daily[date]
+        d["count"] += 1
+        length = int(row.get("prompt_length", 0) or 0)
+        words = int(row.get("prompt_words", 0) or 0)
+        d["lengths"].append(length)
+        d["words"].append(words)
+        if row.get("has_image") == "True":
+            d["images"] += 1
 
     rows = []
     for date in sorted(daily):
@@ -187,12 +204,11 @@ def compute_conversation_flows():
 
     # load tool calls sorted by session + timestamp
     session_tools = defaultdict(list)
-    with open(tool_calls_path, encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            session_tools[row["session_id"]].append({
-                "tool": row["tool_name"],
-                "ts": row["timestamp"],
-            })
+    for row in _unique("jsonl_tool_calls.csv"):
+        session_tools[row["session_id"]].append({
+            "tool": row["tool_name"],
+            "ts": row["timestamp"],
+        })
 
     # compute bigrams and sequences
     bigram_counts = Counter()
@@ -269,7 +285,7 @@ def compute_session_quality():
         with open(git_path, encoding="utf-8") as f:
             for row in csv.DictReader(f):
                 sid = row.get("session_id", "")
-                if sid:
+                if sid and row["commit_author"] in OWN_AUTHORS:
                     g = git_by_session[sid]
                     g["commits"] += 1
                     g["additions"] += int(row.get("additions", 0) or 0)
@@ -292,18 +308,16 @@ def compute_session_quality():
     # load tool calls per session for output/input ratio
     session_tool_counts = defaultdict(Counter)
     if tool_path.exists():
-        with open(tool_path, encoding="utf-8") as f:
-            for row in csv.DictReader(f):
-                session_tool_counts[row["session_id"]][row["tool_name"]] += 1
+        for row in _unique("jsonl_tool_calls.csv"):
+            session_tool_counts[row["session_id"]][row["tool_name"]] += 1
 
     # load prompt data per session
     session_prompts = defaultdict(list)
     if msgs_path.exists():
-        with open(msgs_path, encoding="utf-8") as f:
-            for row in csv.DictReader(f):
-                length = int(row.get("prompt_length", 0) or 0)
-                if length > 0:
-                    session_prompts[row["session_id"]].append(length)
+        for row in _unique("jsonl_messages.csv"):
+            length = int(row.get("prompt_length", 0) or 0)
+            if length > 0:
+                session_prompts[row["session_id"]].append(length)
 
     OUTPUT_TOOLS = {"Write", "Edit"}
     INPUT_TOOLS = {"Read", "Grep", "Glob"}
@@ -440,23 +454,22 @@ def compute_model_routing():
     model_type = defaultdict(lambda: {"requests": 0, "output_tokens": 0})
     daily_model = defaultdict(lambda: {"requests": 0, "output_tokens": 0, "cache_read": 0})
 
-    with open(tokens_path, encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            model = row.get("model", "unknown")
-            if model == "<synthetic>" or not model:
-                continue
-            sid = row["session_id"]
-            stype = fp_map.get(sid, "unknown")
-            date = row["timestamp"][:10]
+    for row in _unique("jsonl_tokens.csv", ANSWER):
+        model = row.get("model", "unknown")
+        if model == "<synthetic>" or not model:
+            continue
+        sid = row["session_id"]
+        stype = fp_map.get(sid, "unknown")
+        date = row["timestamp"][:10]
 
-            mt = model_type[(model, stype)]
-            mt["requests"] += 1
-            mt["output_tokens"] += int(row.get("output_tokens", 0) or 0)
+        mt = model_type[(model, stype)]
+        mt["requests"] += 1
+        mt["output_tokens"] += int(row.get("output_tokens", 0) or 0)
 
-            dm = daily_model[(date, model)]
-            dm["requests"] += 1
-            dm["output_tokens"] += int(row.get("output_tokens", 0) or 0)
-            dm["cache_read"] += int(row.get("cache_read_tokens", 0) or 0)
+        dm = daily_model[(date, model)]
+        dm["requests"] += 1
+        dm["output_tokens"] += int(row.get("output_tokens", 0) or 0)
+        dm["cache_read"] += int(row.get("cache_read_tokens", 0) or 0)
 
     # model x type
     rows1 = [{"model": k[0], "session_type": k[1], **v} for k, v in model_type.items()]

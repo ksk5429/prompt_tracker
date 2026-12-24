@@ -14,13 +14,12 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import plotly.io as pio
 
+from derived_metrics import OWN_AUTHORS
+
 ROOT = Path(__file__).resolve().parent.parent
 PROCESSED = ROOT / "data" / "processed"
 OUT = ROOT / "dashboard" / "interactive"
 OUT.mkdir(parents=True, exist_ok=True)
-
-# One scanned folder is a clone of an open-source project: count only these authors.
-OWN_AUTHORS = ("Kyeong Sun Kim", "ksk5429")
 
 COLORS = {
     "bg": "#0d1117", "card": "#161b22", "border": "#30363d",
@@ -39,6 +38,21 @@ LAYOUT_DEFAULTS = dict(
     yaxis=dict(gridcolor=COLORS["border"], gridwidth=0.5),
     margin=dict(l=50, r=30, t=50, b=40),
 )
+
+# The grid colours above reach only the first panel of a figure, these reach all of them
+pio.templates["dark_grid"] = go.layout.Template(layout=dict(
+    xaxis=dict(LAYOUT_DEFAULTS["xaxis"], zerolinecolor=COLORS["border"]),
+    yaxis=dict(LAYOUT_DEFAULTS["yaxis"], zerolinecolor=COLORS["border"]),
+))
+pio.templates.default = "plotly+dark_grid"
+
+MODEL_COLORS = dict(zip(("Opus 4.5", "Sonnet 4.5", "Opus 4.6", "Sonnet 4.6", "Sonnet 4"), SEQ))
+
+
+def model_label(model_id):
+    """claude-opus-4-5-20251101 -> Opus 4.5"""
+    family, *version = model_id.removeprefix("claude-").split("-")
+    return f"{family.title()} {'.'.join(v for v in version if len(v) < 8)}"
 
 
 def fig_to_div(fig, div_id):
@@ -135,18 +149,19 @@ def load_data():
 def compute_kpis(data):
     daily = data["daily"]
     sessions = data["sessions"]
-    models = data.get("models", pd.DataFrame())
 
-    total_sessions = int(sessions["message_count"].count()) if len(sessions) else 0
+    total_sessions = int(daily["session_count"].sum()) if len(daily) else 0
     total_msgs = int(daily["message_count"].sum()) if len(daily) else 0
 
-    total_tokens = 0
-    if len(models):
-        total_tokens = int(models["input_tokens"].sum() + models["output_tokens"].sum())
-    # also add from model_tokens
+    # input + output: Claude Code's own statistics first, then the session logs
     tokens_df = data.get("tokens", pd.DataFrame())
+    logs = data.get("cache_eff", pd.DataFrame())
+    total_tokens = 0
+    if len(logs):
+        total_tokens = int(logs["input_tokens"].sum() + logs["output_tokens"].sum())
+        tokens_df = tokens_df[tokens_df["date"] < logs["date"].min()] if len(tokens_df) else tokens_df
     if len(tokens_df):
-        total_tokens = max(total_tokens, int(tokens_df["tokens"].sum()))
+        total_tokens += int(tokens_df["tokens"].sum())
 
     active_projects = 0
     if len(sessions):
@@ -224,8 +239,9 @@ def build_timeline_fig(data):
     # messages bar + 7d rolling
     fig.add_trace(go.Bar(x=df["date"], y=df["message_count"], name="Messages",
                          marker_color=SEQ[0], opacity=0.4), row=1, col=1)
-    roll = df["message_count"].rolling(7, min_periods=3).mean()
-    fig.add_trace(go.Scatter(x=df["date"], y=roll, name="7d avg",
+    # mean of the recorded days among the last 7 calendar days; no line where nothing was recorded
+    roll = df.set_index("date")["message_count"].asfreq("D").rolling(7, min_periods=3).mean()
+    fig.add_trace(go.Scatter(x=roll.index, y=roll, name="7d avg",
                              line=dict(color=SEQ[0], width=3)), row=1, col=1)
 
     # sessions bar
@@ -250,7 +266,7 @@ def build_timeline_fig(data):
                           line=dict(dash="dash", color=COLORS["dim"], width=1),
                           row=i, col=1)
         fig.add_annotation(x=boundary_str, y=1, yref="y domain",
-                           text="data source boundary", showarrow=False,
+                           text="← all messages | user messages only →", showarrow=False,
                            font=dict(color=COLORS["dim"], size=10))
 
     fig.update_layout(height=800, showlegend=True,
@@ -403,11 +419,14 @@ def build_heatmap_fig(data):
 
     # GitHub contribution calendar
     if not daily.empty:
-        df = daily.copy()
-        df["dow"] = df["date"].dt.dayofweek  # 0=Mon
+        # every day, because a heatmap stretches its cells over missing weeks
+        df = daily.set_index("date").asfreq("D").reset_index()
+        df["dow"] = df["date"].dt.day_of_week  # 0=Mon
         df["week"] = df["date"].dt.isocalendar().week.astype(int)
-        # adjust week to be continuous
-        df["week_offset"] = ((df["date"] - df["date"].min()).dt.days // 7)
+        # weeks since the first Monday
+        first = df["date"].min()
+        df["week_offset"] = (df["date"] - first).dt.days + first.day_of_week
+        df["week_offset"] //= 7
         day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
         fig.add_trace(go.Heatmap(
@@ -436,7 +455,7 @@ def build_heatmap_fig(data):
     # day of week
     if not daily.empty:
         df = daily.copy()
-        df["dow"] = df["date"].dt.dayofweek
+        df["dow"] = df["date"].dt.day_of_week
         day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
         dow_msgs = df.groupby("dow")["message_count"].sum()
         dow_full = pd.Series(0, index=range(7))
@@ -455,44 +474,44 @@ def build_heatmap_fig(data):
 def build_models_fig(data):
     tokens = data.get("tokens", pd.DataFrame())
     models = data.get("models", pd.DataFrame())
+    # the table of models comes from Claude Code's own statistics, which end earlier than the logs
+    until = ""
+    if not tokens.empty:
+        until = f" (to {tokens.loc[tokens['source'] == 'stats_cache', 'date'].max():%d %b %Y})"
 
     fig = make_subplots(rows=2, cols=2,
                         subplot_titles=("Tokens by Model Over Time",
-                                        "Total Tokens by Model",
-                                        "Cache Efficiency by Model", ""),
+                                        f"Total Tokens by Model{until}",
+                                        f"Cache Efficiency by Model{until}", ""),
                         specs=[[{}, {"type": "pie"}], [{"colspan": 2}, None]],
                         vertical_spacing=0.12, horizontal_spacing=0.08)
 
     # tokens over time
     if not tokens.empty:
-        model_names = {"claude-opus-4-5-20251101": "Opus 4.5",
-                       "claude-sonnet-4-5-20250929": "Sonnet 4.5",
-                       "claude-opus-4-6": "Opus 4.6"}
-        for i, (model_id, label) in enumerate(model_names.items()):
-            subset = tokens[tokens["model"] == model_id]
-            if not subset.empty:
-                fig.add_trace(go.Bar(x=subset["date"], y=subset["tokens"],
-                                     name=label, marker_color=SEQ[i], opacity=0.7),
-                              row=1, col=1)
+        for model_id, subset in tokens.groupby("model"):
+            label = model_label(model_id)
+            fig.add_trace(go.Bar(x=subset["date"], y=subset["tokens"], name=label,
+                                 marker_color=MODEL_COLORS.get(label, COLORS["dim"]), opacity=0.7),
+                          row=1, col=1)
         fig.update_layout(barmode="stack")
 
     # pie: total tokens by model
     if not models.empty:
         totals = models["input_tokens"] + models["output_tokens"]
-        labels = models["model"].apply(lambda x: x.split("-")[1].title() + " " + x.split("-")[2]).tolist()
+        labels = models["model"].map(model_label).tolist()
         fig.add_trace(go.Pie(labels=labels, values=totals.values,
-                             marker=dict(colors=SEQ[:len(labels)]),
+                             marker=dict(colors=[MODEL_COLORS.get(m, COLORS["dim"]) for m in labels]),
                              hole=0.4, textinfo="label+percent"), row=1, col=2)
 
     # cache efficiency
     if not models.empty:
         fig.add_trace(go.Bar(
-            x=models["model"].apply(lambda x: x.split("-")[1].title()),
+            x=models["model"].map(model_label),
             y=models["cache_read_tokens"],
             name="Cache Read", marker_color=SEQ[1], opacity=0.7,
         ), row=2, col=1)
         fig.add_trace(go.Bar(
-            x=models["model"].apply(lambda x: x.split("-")[1].title()),
+            x=models["model"].map(model_label),
             y=models["cache_creation_tokens"],
             name="Cache Write", marker_color=SEQ[3], opacity=0.7,
         ), row=2, col=1)
@@ -680,15 +699,11 @@ def build_costs_fig(data):
 
     # daily output tokens by model
     if not daily_model.empty:
-        model_names = {"claude-opus-4-5-20251101": "Opus 4.5",
-                       "claude-sonnet-4-5-20250929": "Sonnet 4.5",
-                       "claude-opus-4-6": "Opus 4.6"}
-        for i, (mid, label) in enumerate(model_names.items()):
-            subset = daily_model[daily_model["model"] == mid]
-            if not subset.empty:
-                fig.add_trace(go.Bar(x=subset["date"], y=subset["output_tokens"],
-                                     name=label, marker_color=SEQ[i], opacity=0.7),
-                              row=2, col=1)
+        for model_id, subset in daily_model.groupby("model"):
+            label = model_label(model_id)
+            fig.add_trace(go.Bar(x=subset["date"], y=subset["output_tokens"], name=label,
+                                 marker_color=MODEL_COLORS.get(label, COLORS["dim"]), opacity=0.7),
+                          row=2, col=1)
 
     # cache read vs creation
     if not cache_eff.empty:
@@ -722,7 +737,7 @@ def build_git_fig(data):
         fig.add_trace(go.Bar(x=daily_commits.index, y=daily_commits.values,
                              name="Commits", marker_color=SEQ[0], opacity=0.6), row=1, col=1)
         if len(daily_commits) > 7:
-            roll = daily_commits.rolling(7, min_periods=3).mean()
+            roll = daily_commits.asfreq("D", fill_value=0).rolling(7, min_periods=3).mean()
             fig.add_trace(go.Scatter(x=roll.index, y=roll.values, name="7d avg",
                                      line=dict(color=SEQ[0], width=3)), row=1, col=1)
 
@@ -850,14 +865,14 @@ def build_single_page():
     # KPI HTML
     kpi_html = ""
     for label, value in kpis:
-        kpi_html += f'<div class="kpi"><div class="kpi-value">{value}</div><div class="kpi-label">{label}</div></div>\n'
+        kpi_html += f'<div class="kpi"><div class="kpi-value">{value.replace("_", "_<wbr>")}</div><div class="kpi-label">{label}</div></div>\n'
 
     daily = data["daily"]
     sessions = data["sessions"]
     date_min = daily["date"].min().strftime("%b %Y") if len(daily) else "N/A"
     date_max = daily["date"].max().strftime("%b %Y") if len(daily) else "N/A"
     n_days = int(daily["date"].nunique()) if len(daily) else 0
-    n_sessions = len(sessions) if len(sessions) else 0
+    n_sessions = dict(kpis)["Total Sessions"]
 
     html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -879,7 +894,7 @@ header h1 {{ font-size:1.5rem; font-weight:700; }}
 /* KPI grid */
 .kpi-grid {{ display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:0.75rem; margin-bottom:1.25rem; }}
 .kpi {{ background:var(--card); border:1px solid var(--border); border-radius:10px; padding:0.75rem; text-align:center; }}
-.kpi-value {{ font-size:1.3rem; font-weight:700; color:var(--accent); }}
+.kpi-value {{ font-size:1.3rem; font-weight:700; color:var(--accent); overflow-wrap:anywhere; }}
 .kpi-label {{ font-size:0.7rem; color:var(--dim); margin-top:0.2rem; text-transform:uppercase; letter-spacing:0.05em; }}
 
 /* Tabs */
@@ -902,7 +917,7 @@ footer a {{ color:var(--accent); }}
 <div class="container">
     <header>
         <h1>Claude Code Usage Tracker</h1>
-        <span class="date-range">{date_min} &ndash; {date_max} | Updated {pd.Timestamp.now().strftime('%Y-%m-%d')}</span>
+        <span class="date-range">{date_min} &ndash; {date_max} | page built {pd.Timestamp.now().strftime('%Y-%m-%d')}</span>
     </header>
 
     <div class="kpi-grid">{kpi_html}</div>
