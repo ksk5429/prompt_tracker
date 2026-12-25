@@ -43,10 +43,14 @@ class Counts(unittest.TestCase):
         later = DATA["cache_eff"]
         early = DATA["tokens"][DATA["tokens"]["date"] < later["date"].min()]
         total = early["tokens"].sum() + later["input_tokens"].sum() + later["output_tokens"].sum()
-        self.assertEqual(CARDS["Total Tokens"], f"{total:,}")
+        self.assertEqual(CARDS["Tokens In + Out"], f"{total:,}")
 
-    def test_the_session_card_is_the_sum_of_the_session_chart(self):
-        self.assertEqual(CARDS["Total Sessions"], f"{DATA['daily']['session_count'].sum():,}")
+    def test_the_cards_are_the_sums_of_the_charts(self):
+        messages, _, sessions, calls = page.build_timeline_fig(DATA).data
+        self.assertEqual(CARDS["Sessions"], f"{sum(sessions.y):,}")
+        self.assertEqual(CARDS["Tool Calls"], f"{sum(calls.y):,}")
+        parts = (CARDS["Messages to 20 Feb"], CARDS["Prompts from 17 Mar"])
+        self.assertEqual(sum(int(n.replace(",", "")) for n in parts), sum(messages.y))
 
     def test_every_model_keeps_its_own_name(self):
         self.assertEqual([page.model_label(m) for m in (

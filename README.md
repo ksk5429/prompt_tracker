@@ -8,9 +8,9 @@ Interactive dashboard tracking Claude Code usage analytics.
 
 | | |
 |---|---|
-| Stage | Paused. The data covers 6 January to 18 April 2026; nothing has been added since |
-| Works today | The dashboard builds from the committed CSV files; 12 tests run before every build (25 Dec 2026, Python 3.12, pandas 3.1, plotly 7.3) |
-| Corrected on 25 Dec 2026 | The tokens of March and April were 1.9 times too high, because every log line of an answer repeats its token count; the token and session cards left out part of the period; Opus 4.5 and 4.6 were drawn as one model; the quality score counted commits of other people; averages ran on over weeks without data |
+| Stage | Paused. The data covers 6 January to 17 April 2026; nothing has been added since |
+| Works today | The dashboard builds from the committed CSV files; 17 tests run before every build (25 Dec 2026, Python 3.12, pandas 3.1, plotly 7.3) |
+| Corrected on 25 Dec 2026 | See [below](#corrected-on-25-december-2026). Numbers read from this page before that day should not be used |
 | Not run | `etl.py`, because it reads the Claude Code logs of the machine it runs on |
 | Last checked | 25 Dec 2026, by an AI agent; no person has checked this |
 
@@ -18,33 +18,47 @@ Interactive dashboard tracking Claude Code usage analytics.
 
 | Tab | Content |
 |-----|---------|
-| Timeline | Daily message volume, session count, duration |
-| Sessions | Duration/message histograms, trends over time |
-| Projects | Messages by project, stacked area, weekly breakdown |
-| Tools | Top tools, category breakdown, tool x project heatmap |
-| Heatmaps | Contribution calendar, hour-of-day, day-of-week |
+| Timeline | Messages, sessions started and tool calls per day |
+| Sessions | Time from first to last message and messages per session, with their means over 14 days |
+| Projects | Sessions by folder, in total and per week |
+| Tools | Calls by tool, by category, and by tool and folder, from 17 March |
+| Heatmaps | Tool calls per day and by day of the week; sessions by hour to 20 February |
 | Models | Token usage by model and cache efficiency to 20 February; later months are under Costs & Cache |
-| Intelligence | Cumulative growth, project diversity, intensity |
+| Intelligence | Running total of tool calls, folders worked in, messages per session, prompts per hour |
 | Flows | Most common tool-to-tool transitions, session opening patterns |
 | Fingerprints | Sessions grouped by the tools they use |
 | Costs & Cache | Cache hit rate, daily output tokens by model, cache reads and writes |
-| Git Impact | My commits over time, commits matched to sessions, lines changed |
+| Git Impact | My commits over time, commits matched to sessions, lines added |
 | Quality | Session quality score, its components, prompt length |
 
 ## Data Sources
 
-- `~/.claude/stats-cache.json` (Jan-Feb 2026)
-- `~/.claude/session-data/*.tmp` (Mar-Apr 2026)
-- `~/.claude/projects/*/sessions-index.json`
-- `~/.claude/projects/*/*.jsonl`
+- `~/.claude/stats-cache.json`, the statistics of Claude Code: 6 January to 20 February 2026
+- `~/.claude/projects/*/sessions-index.json`, its list of sessions: 7 January to 2 February 2026
+- `~/.claude/projects/*/*.jsonl`, the session logs: 17 March to 17 April 2026
+- `~/.claude/session-data/*.tmp`, journals written by a hook: kept as a table, not used on the page, because they hold running totals of a session, saved once for each folder and day
 - `~/.claude/metrics/costs.jsonl`
 - `git log` of the folders listed in `GIT_REPOS` in `scripts/etl_git_correlate.py`; set these to your own. The page counts only the commits of `OWN_AUTHORS` in `scripts/derived_metrics.py`
 
 ## How it counts
 
 - **Tokens** are input plus output, without cache. Up to 20 February they come from Claude Code's own statistics, taken as they are; from 17 March to 17 April from the session logs, each answer once.
-- **Messages** up to 20 February are all messages, from 31 March only the user's. The two parts cannot be compared.
+- **Messages** up to 20 February are all messages, from 17 March only prompts, that is, messages of the user with text; these include text that Claude Code adds itself. The two parts cannot be compared.
+- **Tool calls** are the one measure that both parts hold: up to 20 February as the statistics give them, from 17 March from the logs, each call once.
+- **Sessions** are counted on the day they start. The folder is known for 131 of the 202.
+- **Days** are UTC in the logs and local time in the statistics.
+- **Nothing** is recorded between 21 February and 16 March; there the lines stop.
+- **Commits** that were rewritten on another branch count once.
 - **Quality** is a home-made score (tool use, commits, prompt length). It says nothing about whether the work was right.
+
+## Corrected on 25 December 2026
+
+- Messages, sessions and durations of March and April were sums of running totals: 3,542 messages where the logs hold 1,036 for the same days. The page also left out 17 to 30 March. Both now come from the session logs.
+- The Tools tab counted the journals that named a tool, not the calls: 61 for Bash, where the logs hold 7,198.
+- The tokens of March and April were 1.9 times too high, because every log line of an answer repeats its token count.
+- The cache hit rate was the plain mean of the days (95.4 %). It is now the share of all tokens (98.6 %).
+- 15 of my 120 commits were counted twice, and the quality score counted commits of other people.
+- The token and session cards left out part of the period, Opus 4.5 and 4.6 were drawn as one model, and means and areas ran on over weeks without data.
 
 ## Local Usage
 

@@ -1,6 +1,6 @@
 """Days and weeks without data must show as gaps, not as values.
 
-The record has a gap from 20 February to 31 March 2026.
+The record has a gap from 20 February to 17 March 2026.
 """
 import sys
 import unittest
@@ -33,8 +33,8 @@ class TimeAxis(unittest.TestCase):
 
     def test_no_average_where_nothing_was_recorded(self):
         line = average_line(page.build_timeline_fig(DATA))
-        self.assertTrue(line["2026-03-05":"2026-03-25"].isna().all())
-        self.assertGreater(line["2026-03-05":"2026-03-25"].size, 0)
+        self.assertTrue(line["2026-03-01":"2026-03-16"].isna().all())
+        self.assertGreater(line["2026-03-01":"2026-03-16"].size, 0)
 
     def test_days_without_a_commit_count_in_the_average(self):
         line = average_line(page.build_git_fig(DATA))

@@ -14,7 +14,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import plotly.io as pio
 
-from derived_metrics import OWN_AUTHORS
+from derived_metrics import COMMIT, OWN_AUTHORS
 
 ROOT = Path(__file__).resolve().parent.parent
 PROCESSED = ROOT / "data" / "processed"
@@ -55,6 +55,27 @@ def model_label(model_id):
     return f"{family.title()} {'.'.join(v for v in version if len(v) < 8)}"
 
 
+# Messages per session are counted in two ways that cannot be compared
+SESSION_SOURCES = {"sessions_index": ("7 Jan to 2 Feb: index of Claude Code", SEQ[0]),
+                   "logs": ("From 17 March: prompts in the logs", SEQ[1])}
+
+
+def named(projects, all_projects):
+    """The six folders with the most sessions by name, the rest together."""
+    return projects.where(projects.isin(all_projects.value_counts().index[:6]), "other folders")
+
+
+def mean_14d(sessions, column):
+    """Mean of the last 14 days, as a line that stops where the record stops."""
+    parts = []
+    for _, part in sessions.sort_values("date").groupby("source", sort=False):
+        line = part.set_index("date")[column].rolling("14D").mean()
+        line = line[~line.index.duplicated(keep="last")]
+        line.loc[line.index.max() + pd.Timedelta(days=1)] = np.nan
+        parts.append(line)
+    return pd.concat(parts)
+
+
 def fig_to_div(fig, div_id):
     return pio.to_html(fig, full_html=False, include_plotlyjs=False, div_id=div_id,
                        config={"displayModeBar": True, "responsive": True,
@@ -83,10 +104,12 @@ def load_data():
     else:
         data["sessions"] = pd.DataFrame()
 
-    # tool usage
-    p = PROCESSED / "tool_usage.csv"
+    # tool calls, one row for each call in the logs
+    p = PROCESSED / "jsonl_tool_calls.csv"
     if p.exists():
-        data["tools"] = pd.read_csv(p)
+        calls = pd.read_csv(p).drop_duplicates()
+        folders = data["sessions"].drop_duplicates("session_id").set_index("session_id")["project"]
+        data["tools"] = calls.assign(project=named(calls["session_id"].map(folders), folders))
     else:
         data["tools"] = pd.DataFrame()
 
@@ -112,14 +135,6 @@ def load_data():
     else:
         data["models"] = pd.DataFrame()
 
-    # session_tmp_daily (for project-level detail)
-    p = PROCESSED / "session_tmp_daily.csv"
-    if p.exists():
-        df = pd.read_csv(p, parse_dates=["date"])
-        data["session_detail"] = df
-    else:
-        data["session_detail"] = pd.DataFrame()
-
     # ── Tier 2 data ──
     for name, fname in [
         ("fingerprints", "session_fingerprints.csv"),
@@ -137,7 +152,7 @@ def load_data():
             if "date" in df.columns:
                 df["date"] = pd.to_datetime(df["date"], errors="coerce")
             if name == "git_join":
-                df = df[df["commit_author"].isin(OWN_AUTHORS)]
+                df = df[df["commit_author"].isin(OWN_AUTHORS)].drop_duplicates(list(COMMIT))
             data[name] = df
         else:
             data[name] = pd.DataFrame()
@@ -150,8 +165,13 @@ def compute_kpis(data):
     daily = data["daily"]
     sessions = data["sessions"]
 
-    total_sessions = int(daily["session_count"].sum()) if len(daily) else 0
-    total_msgs = int(daily["message_count"].sum()) if len(daily) else 0
+    total_sessions = total_calls = total_msgs = total_prompts = 0
+    if len(daily):
+        total_sessions = int(daily["session_count"].sum())
+        total_calls = int(daily["tool_call_count"].sum())
+        in_logs = daily["source"] == "logs"
+        total_msgs = int(daily.loc[~in_logs, "message_count"].sum())
+        total_prompts = int(daily.loc[in_logs, "message_count"].sum())
 
     # input + output: Claude Code's own statistics first, then the session logs
     tokens_df = data.get("tokens", pd.DataFrame())
@@ -163,15 +183,8 @@ def compute_kpis(data):
     if len(tokens_df):
         total_tokens += int(tokens_df["tokens"].sum())
 
-    active_projects = 0
-    if len(sessions):
-        active_projects = sessions["project"].nunique()
-
-    avg_duration = 0
-    if len(sessions) and "duration_min" in sessions.columns:
-        valid = sessions[sessions["duration_min"] > 0]
-        if len(valid):
-            avg_duration = round(valid["duration_min"].mean(), 0)
+    # the median, because a session can stay open for days
+    span = sessions["duration_min"].median() if len(sessions) else 0
 
     # longest streak
     streak = 0
@@ -188,17 +201,13 @@ def compute_kpis(data):
                     current_streak = 1
             streak = max_streak
 
-    # most active project
-    top_project = "N/A"
-    if len(sessions):
-        top = sessions.groupby("project")["message_count"].sum().idxmax()
-        top_project = top
+    top_project = sessions["project"].value_counts().idxmax() if len(sessions) else "N/A"
 
-    # cache hit rate
+    # share of all input tokens that came from the cache
     cache_eff = data.get("cache_eff", pd.DataFrame())
     cache_hit = "N/A"
     if not cache_eff.empty:
-        cache_hit = f"{cache_eff['cache_hit_rate'].mean():.1f}%"
+        cache_hit = f"{cache_eff['cache_read_tokens'].sum() / cache_eff['total_input_tokens'].sum():.1%}"
 
     # git commits matched
     git_join = data.get("git_join", pd.DataFrame())
@@ -213,16 +222,17 @@ def compute_kpis(data):
         avg_quality = f"{quality['quality_score'].mean():.1f}"
 
     return [
-        ("Total Sessions", f"{total_sessions:,}"),
-        ("Total Messages", f"{total_msgs:,}"),
-        ("Total Tokens", f"{total_tokens:,.0f}"),
-        ("Active Projects", f"{active_projects}"),
-        ("Avg Duration", f"{avg_duration:.0f} min"),
+        ("Sessions", f"{total_sessions:,}"),
+        ("Tool Calls", f"{total_calls:,}"),
+        ("Tokens In + Out", f"{total_tokens:,.0f}"),
+        ("Messages to 20 Feb", f"{total_msgs:,}"),
+        ("Prompts from 17 Mar", f"{total_prompts:,}"),
+        ("Median Session Span", f"{span:.0f} min"),
         ("Longest Streak", f"{streak} days"),
         ("Cache Hit Rate", cache_hit),
-        ("Git Commits", f"{commits_matched}"),
-        ("Avg Quality", avg_quality),
-        ("Top Project", top_project),
+        ("Commits in Sessions", f"{commits_matched}"),
+        (f"Mean Quality of {len(quality)} Sessions", avg_quality),
+        ("Folder with Most Sessions", top_project),
     ]
 
 
@@ -233,7 +243,8 @@ def build_timeline_fig(data):
         return go.Figure().update_layout(title="No daily data", **LAYOUT_DEFAULTS)
 
     fig = make_subplots(rows=3, cols=1,
-                        subplot_titles=("Daily Messages", "Sessions per Day", "Duration (minutes)"),
+                        subplot_titles=("Messages per Day (to 20 Feb all messages, from 17 Mar only prompts)",
+                                        "Sessions Started per Day", "Tool Calls per Day"),
                         vertical_spacing=0.08, shared_xaxes=True)
 
     # messages bar + 7d rolling
@@ -248,14 +259,13 @@ def build_timeline_fig(data):
     fig.add_trace(go.Bar(x=df["date"], y=df["session_count"], name="Sessions",
                          marker_color=SEQ[1], opacity=0.6), row=2, col=1)
 
-    # duration
-    if "duration_min" in df.columns:
-        fig.add_trace(go.Bar(x=df["date"], y=df["duration_min"], name="Duration",
-                             marker_color=SEQ[3], opacity=0.5), row=3, col=1)
+    # tool calls: the one measure that both parts hold
+    fig.add_trace(go.Bar(x=df["date"], y=df["tool_call_count"], name="Tool calls",
+                         marker_color=SEQ[3], opacity=0.5), row=3, col=1)
 
     # data source boundary annotation
     sc = df[df["source"] == "stats_cache"]
-    st = df[df["source"] == "session_tmp"]
+    st = df[df["source"] == "logs"]
     if len(sc) and len(st):
         boundary = sc["date"].max()
         boundary_str = boundary.strftime("%Y-%m-%d")
@@ -266,7 +276,7 @@ def build_timeline_fig(data):
                           line=dict(dash="dash", color=COLORS["dim"], width=1),
                           row=i, col=1)
         fig.add_annotation(x=boundary_str, y=1, yref="y domain",
-                           text="← all messages | user messages only →", showarrow=False,
+                           text="← all messages | only prompts →", showarrow=False,
                            font=dict(color=COLORS["dim"], size=10))
 
     fig.update_layout(height=800, showlegend=True,
@@ -275,52 +285,58 @@ def build_timeline_fig(data):
 
 
 # ── Tab 2: Sessions ───────────────────────────────────────
+def add_messages_per_session(fig, sessions, row, col):
+    for source, (label, color) in SESSION_SOURCES.items():
+        part = sessions[sessions["source"] == source]
+        fig.add_trace(go.Scatter(x=part["date"], y=part["message_count"], name=label, showlegend=False,
+                                 mode="markers", marker=dict(color=color, size=5, opacity=0.6)),
+                      row=row, col=col)
+    roll = mean_14d(sessions, "message_count")
+    fig.add_trace(go.Scatter(x=roll.index, y=roll.values, name="14d mean", showlegend=False,
+                             line=dict(color=SEQ[2], width=3)), row=row, col=col)
+
+
 def build_sessions_fig(data):
     df = data["sessions"]
     if df.empty:
         return go.Figure().update_layout(title="No session data", **LAYOUT_DEFAULTS)
 
     fig = make_subplots(rows=2, cols=2,
-                        subplot_titles=("Session Duration Distribution",
-                                        "Messages per Session Distribution",
-                                        "Session Duration Over Time",
+                        subplot_titles=("Session Span, First to Last Message (minutes)",
+                                        "Messages per Session",
+                                        "Session Span Over Time (minutes)",
                                         "Messages per Session Over Time"),
                         vertical_spacing=0.12, horizontal_spacing=0.08)
 
     valid_dur = df[df["duration_min"] > 0]["duration_min"]
-    valid_msg = df[df["message_count"] > 0]["message_count"]
 
     # histogram: duration
     fig.add_trace(go.Histogram(x=valid_dur, nbinsx=30, name="Duration",
-                               marker_color=SEQ[0], opacity=0.7), row=1, col=1)
+                               marker_color=COLORS["dim"], opacity=0.7, showlegend=False), row=1, col=1)
 
     # histogram: messages
-    fig.add_trace(go.Histogram(x=valid_msg, nbinsx=30, name="Messages",
-                               marker_color=SEQ[1], opacity=0.7), row=1, col=2)
+    for source, (label, color) in SESSION_SOURCES.items():
+        counts = df.loc[(df["source"] == source) & (df["message_count"] > 0), "message_count"]
+        fig.add_trace(go.Histogram(x=counts, xbins=dict(start=0, size=10), name=label,
+                                   marker_color=color, opacity=0.7), row=1, col=2)
 
     # scatter: duration over time
     valid = df[df["duration_min"] > 0].copy()
     if len(valid):
         fig.add_trace(go.Scatter(x=valid["date"], y=valid["duration_min"],
-                                 mode="markers", name="Duration",
-                                 marker=dict(color=SEQ[0], size=5, opacity=0.5)),
+                                 mode="markers", name="Span", showlegend=False,
+                                 marker=dict(color=COLORS["dim"], size=5, opacity=0.6)),
                       row=2, col=1)
-        roll = valid.set_index("date")["duration_min"].rolling("14D").mean()
-        fig.add_trace(go.Scatter(x=roll.index, y=roll.values, name="14d trend",
+        roll = mean_14d(valid, "duration_min")
+        fig.add_trace(go.Scatter(x=roll.index, y=roll.values, name="14d mean",
                                  line=dict(color=SEQ[2], width=3)), row=2, col=1)
 
     # scatter: messages over time
     valid = df[df["message_count"] > 0].copy()
     if len(valid):
-        fig.add_trace(go.Scatter(x=valid["date"], y=valid["message_count"],
-                                 mode="markers", name="Msgs",
-                                 marker=dict(color=SEQ[1], size=5, opacity=0.5)),
-                      row=2, col=2)
-        roll = valid.set_index("date")["message_count"].rolling("14D").mean()
-        fig.add_trace(go.Scatter(x=roll.index, y=roll.values, name="14d trend",
-                                 line=dict(color=SEQ[2], width=3)), row=2, col=2)
+        add_messages_per_session(fig, valid, row=2, col=2)
 
-    fig.update_layout(height=700, showlegend=False, **LAYOUT_DEFAULTS)
+    fig.update_layout(height=700, barmode="overlay", legend=dict(orientation="h", y=1.1), **LAYOUT_DEFAULTS)
     return fig
 
 
@@ -331,31 +347,27 @@ def build_projects_fig(data):
         return go.Figure().update_layout(title="No session data", **LAYOUT_DEFAULTS)
 
     fig = make_subplots(rows=2, cols=1,
-                        subplot_titles=("Total Messages by Project",
-                                        "Project Activity Over Time (weekly)"),
+                        subplot_titles=(f"Sessions by Folder ({len(sessions)} of "
+                                        f"{data['daily']['session_count'].sum()} sessions; "
+                                        "the folder of the others is not recorded)",
+                                        "Sessions per Week and Folder"),
                         vertical_spacing=0.12)
 
-    # horizontal bar
-    proj_msgs = sessions.groupby("project")["message_count"].sum().sort_values()
-    top_n = proj_msgs.tail(15)
-    colors = [SEQ[i % len(SEQ)] for i in range(len(top_n))]
-    fig.add_trace(go.Bar(x=top_n.values, y=top_n.index, orientation="h",
-                         name="Messages", marker_color=colors), row=1, col=1)
+    # every folder keeps its colour in both charts
+    folder = named(sessions["project"], sessions["project"])
+    by_folder = folder.value_counts(ascending=True)
+    colors = dict(zip(by_folder.index[::-1], SEQ))
+    fig.add_trace(go.Bar(x=by_folder.values, y=by_folder.index, orientation="h",
+                         name="Sessions", showlegend=False,
+                         marker_color=[colors[p] for p in by_folder.index]), row=1, col=1)
 
-    # stacked area: top 6 projects weekly
-    df = sessions.copy()
-    df["week"] = df["date"].dt.to_period("W").dt.start_time
-    top6 = proj_msgs.tail(6).index.tolist()
-    df["proj_group"] = df["project"].apply(lambda x: x if x in top6 else "Other")
-    weekly = df.groupby(["week", "proj_group"])["message_count"].sum().unstack(fill_value=0)
-    for i, col in enumerate(weekly.columns):
-        fig.add_trace(go.Scatter(x=weekly.index, y=weekly[col], name=col,
-                                 stackgroup="one", mode="lines",
-                                 line=dict(color=SEQ[i % len(SEQ)], width=0.5)),
-                      row=2, col=1)
+    # bars, because an area would fill the weeks without data
+    week = sessions["date"].dt.to_period("W").dt.start_time
+    weekly = sessions.groupby([week, folder]).size().unstack(fill_value=0)
+    for name, color in colors.items():
+        fig.add_trace(go.Bar(x=weekly.index, y=weekly[name], name=name, marker_color=color), row=2, col=1)
 
-    fig.update_layout(height=750, **LAYOUT_DEFAULTS)
-    fig.update_yaxes(autorange="reversed", row=1, col=1)  # fix bar direction
+    fig.update_layout(height=750, barmode="stack", **LAYOUT_DEFAULTS)
     return fig
 
 
@@ -366,9 +378,9 @@ def build_tools_fig(data):
         return go.Figure().update_layout(title="No tool data", **LAYOUT_DEFAULTS)
 
     fig = make_subplots(rows=2, cols=2,
-                        subplot_titles=("Top 20 Tools by Usage",
-                                        "Tool Category Breakdown",
-                                        "Tool x Project Heatmap", ""),
+                        subplot_titles=("Top 20 Tools by Calls (17 Mar to 17 Apr 2026)",
+                                        "Calls by Category",
+                                        "Calls by Tool and Folder", ""),
                         specs=[[{}, {"type": "pie"}], [{"colspan": 2}, None]],
                         vertical_spacing=0.12, horizontal_spacing=0.08)
 
@@ -412,9 +424,9 @@ def build_heatmap_fig(data):
     hours = data.get("hours", pd.DataFrame())
 
     fig = make_subplots(rows=3, cols=1,
-                        subplot_titles=("Contribution Calendar",
-                                        "Hour of Day Activity (Jan-Feb historical)",
-                                        "Day of Week Activity"),
+                        subplot_titles=("Tool Calls per Day",
+                                        "Sessions Started by Hour (to 20 Feb)",
+                                        "Tool Calls by Day of the Week"),
                         vertical_spacing=0.1)
 
     # GitHub contribution calendar
@@ -431,11 +443,11 @@ def build_heatmap_fig(data):
 
         fig.add_trace(go.Heatmap(
             x=df["week_offset"], y=df["dow"],
-            z=df["message_count"],
+            z=df["tool_call_count"],
             colorscale=[[0, "#161b22"], [0.25, "#0e4429"], [0.5, "#006d32"],
                         [0.75, "#26a641"], [1.0, "#39d353"]],
-            showscale=True, colorbar=dict(title="msgs", len=0.25, y=0.88),
-            hovertemplate="Week %{x}<br>%{text}<br>Messages: %{z}<extra></extra>",
+            showscale=True, colorbar=dict(title="calls", len=0.25, y=0.88),
+            hovertemplate="Week %{x}<br>%{text}<br>Tool calls: %{z}<extra></extra>",
             text=[d.strftime("%Y-%m-%d") for d in df["date"]],
         ), row=1, col=1)
         fig.update_yaxes(tickvals=list(range(7)), ticktext=day_names, row=1, col=1)
@@ -457,12 +469,12 @@ def build_heatmap_fig(data):
         df = daily.copy()
         df["dow"] = df["date"].dt.day_of_week
         day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-        dow_msgs = df.groupby("dow")["message_count"].sum()
+        dow_calls = df.groupby("dow")["tool_call_count"].sum()
         dow_full = pd.Series(0, index=range(7))
-        dow_full.update(dow_msgs)
+        dow_full.update(dow_calls)
         fig.add_trace(go.Bar(x=[day_names[i] for i in range(7)],
                              y=dow_full.values,
-                             name="Messages by day",
+                             name="Tool calls",
                              marker_color=[SEQ[1] if i < 5 else SEQ[2] for i in range(7)]),
                       row=3, col=1)
 
@@ -526,59 +538,44 @@ def build_intelligence_fig(data):
     sessions = data["sessions"]
 
     fig = make_subplots(rows=2, cols=2,
-                        subplot_titles=("Cumulative Messages Over Time",
-                                        "Project Diversity (14d rolling unique projects)",
-                                        "Messages per Session Trend",
-                                        "Session Intensity Distribution"),
+                        subplot_titles=("Tool Calls, Running Total",
+                                        "Folders Worked In (last 14 days)",
+                                        "Messages per Session Over Time",
+                                        "Prompts per Hour of Session Span (from 17 Mar)"),
                         vertical_spacing=0.12, horizontal_spacing=0.08)
 
     # cumulative
     if not daily.empty:
-        df = daily.sort_values("date")
-        cumsum = df["message_count"].cumsum()
-        fig.add_trace(go.Scatter(x=df["date"], y=cumsum, name="Cumulative",
-                                 fill="tozeroy", fillcolor="rgba(88,166,255,0.15)",
+        calls = daily.set_index("date")["tool_call_count"].asfreq("D")
+        # no line where nothing was recorded for more than a week
+        total = calls.fillna(0).cumsum().where(calls.ffill(limit=7).notna())
+        fig.add_trace(go.Scatter(x=total.index, y=total, name="Running total",
                                  line=dict(color=SEQ[0], width=2)), row=1, col=1)
 
     # project diversity
     if not sessions.empty:
-        df = sessions.sort_values("date")
-        diversity = []
-        for d in df["date"].unique():
-            window = df[(df["date"] >= d - pd.Timedelta(days=14)) & (df["date"] <= d)]
-            diversity.append({"date": d, "unique_projects": window["project"].nunique()})
-        if diversity:
-            div_df = pd.DataFrame(diversity)
-            fig.add_trace(go.Scatter(x=div_df["date"], y=div_df["unique_projects"],
-                                     name="Projects (14d)",
-                                     line=dict(color=SEQ[4], width=2),
-                                     fill="tozeroy", fillcolor="rgba(188,140,255,0.15)"),
-                          row=1, col=2)
+        days = pd.date_range(sessions["date"].min(), sessions["date"].max())
+        folders = [sessions.loc[sessions["date"].between(d - pd.Timedelta(days=13), d), "project"].nunique()
+                   for d in days]
+        fig.add_trace(go.Scatter(x=days, y=[n or None for n in folders],
+                                 name="Folders (14d)",
+                                 line=dict(color=SEQ[4], width=2)),
+                      row=1, col=2)
 
     # messages per session trend
     if not sessions.empty:
-        valid = sessions[sessions["message_count"] > 0].copy()
+        valid = sessions[sessions["message_count"] > 0]
         if len(valid):
-            fig.add_trace(go.Scatter(x=valid["date"], y=valid["message_count"],
-                                     mode="markers", name="Msgs/session",
-                                     marker=dict(color=SEQ[1], size=5, opacity=0.4)),
-                          row=2, col=1)
-            # trend line
-            valid_sorted = valid.sort_values("date")
-            if len(valid_sorted) >= 5:
-                roll = valid_sorted.set_index("date")["message_count"].rolling("14D").mean()
-                fig.add_trace(go.Scatter(x=roll.index, y=roll.values,
-                                         name="14d avg",
-                                         line=dict(color=SEQ[2], width=3)),
-                              row=2, col=1)
+            add_messages_per_session(fig, valid, row=2, col=1)
 
     # session intensity
     if not sessions.empty:
-        valid = sessions[(sessions["duration_min"] > 0) & (sessions["message_count"] > 0)].copy()
+        valid = sessions[(sessions["source"] == "logs") & (sessions["duration_min"] > 0)
+                         & (sessions["message_count"] > 0)].copy()
         if len(valid):
-            valid["intensity"] = valid["message_count"] / valid["duration_min"]
+            valid["intensity"] = valid["message_count"] / valid["duration_min"] * 60
             fig.add_trace(go.Histogram(x=valid["intensity"], nbinsx=25,
-                                       name="msg/min",
+                                       name="prompts/h",
                                        marker_color=SEQ[3], opacity=0.7),
                           row=2, col=2)
 
@@ -629,7 +626,7 @@ def build_fingerprints_fig(data):
 
     fig = make_subplots(rows=2, cols=2,
                         subplot_titles=("Session Types Distribution",
-                                        "Tool Profile by Session Type",
+                                        "Tool Calls of a Session by Kind (mean share, %)",
                                         "Tool Calls vs Unique Tools",
                                         "Session Type Over Time"),
                         specs=[[{"type": "pie"}, {}], [{}, {}]],
@@ -644,13 +641,13 @@ def build_fingerprints_fig(data):
                          marker=dict(colors=colors), hole=0.4,
                          textinfo="label+percent"), row=1, col=1)
 
-    # radar-style bar: avg tool pcts by type
+    # one bar for each type: the shares of one type add up, those of different types do not
     pct_cols = ["read_pct", "write_pct", "shell_pct", "orchestrate_pct", "web_pct"]
     type_means = fp.groupby("session_type")[pct_cols].mean()
-    for i, stype in enumerate(type_means.index):
-        fig.add_trace(go.Bar(x=pct_cols, y=type_means.loc[stype].values,
-                             name=stype, marker_color=type_colors.get(stype, SEQ[i % len(SEQ)])),
-                      row=1, col=2)
+    for col, color in zip(pct_cols, SEQ):
+        name = col.removesuffix("_pct")
+        fig.add_trace(go.Bar(x=type_means.index, y=type_means[col], name=name, text=name, showlegend=False,
+                             textposition="inside", marker_color=color), row=1, col=2)
 
     # scatter: total_tool_calls vs unique_tools
     for stype in fp["session_type"].unique():
@@ -724,8 +721,8 @@ def build_git_fig(data):
     fig = make_subplots(rows=2, cols=2,
                         subplot_titles=("Commits Over Time",
                                         "Session-Matched vs Unmatched Commits",
-                                        "Lines Changed per Session (matched only)",
-                                        "Code Output: Additions by Project"),
+                                        "Lines Added per Session (matched only)",
+                                        "Lines Added by Repository (generated files included)"),
                         vertical_spacing=0.12, horizontal_spacing=0.08)
 
     if not git.empty:
@@ -776,10 +773,10 @@ def build_quality_fig(data):
     fig = make_subplots(rows=3, cols=2,
                         subplot_titles=("Session Quality Score Over Time",
                                         "Quality Score Distribution",
-                                        "Quality Breakdown by Component",
+                                        "Quality by Component (the 20 best sessions)",
                                         "Quality by Session Type",
-                                        "Prompt Length Trend",
-                                        "Prompt Words per Day"),
+                                        "Characters per Prompt (daily mean)",
+                                        "Words per Prompt (daily mean)"),
                         vertical_spacing=0.08, horizontal_spacing=0.08)
 
     if not quality.empty:
@@ -816,6 +813,7 @@ def build_quality_fig(data):
             fig.add_trace(go.Bar(x=top20["session_id"].str[:8], y=top20[col_name],
                                  name=label, marker_color=color), row=2, col=1)
         fig.update_layout(barmode="stack")
+        fig.update_xaxes(showticklabels=False, row=2, col=1)  # session ids: only on hover
 
         # by session type
         if "session_type" in qdf.columns:
@@ -872,7 +870,7 @@ def build_single_page():
     date_min = daily["date"].min().strftime("%b %Y") if len(daily) else "N/A"
     date_max = daily["date"].max().strftime("%b %Y") if len(daily) else "N/A"
     n_days = int(daily["date"].nunique()) if len(daily) else 0
-    n_sessions = dict(kpis)["Total Sessions"]
+    n_sessions = dict(kpis)["Sessions"]
 
     html = f"""<!DOCTYPE html>
 <html lang="en">

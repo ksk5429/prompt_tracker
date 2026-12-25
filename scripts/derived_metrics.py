@@ -23,6 +23,9 @@ OWN_AUTHORS = ("Kyeong Sun Kim", "ksk5429")
 ANSWER = ("session_id", "model", "input_tokens", "output_tokens",
           "cache_read_tokens", "cache_creation_tokens")
 
+# A commit that was rewritten on another branch keeps its author time and its subject.
+COMMIT = ("repo", "commit_timestamp", "commit_subject")
+
 
 def _unique(name, columns=None):
     """Rows of a table that differ in the columns (default: in any), the first one of each.
@@ -282,14 +285,13 @@ def compute_session_quality():
     # load git commits per session
     git_by_session = defaultdict(lambda: {"commits": 0, "additions": 0, "deletions": 0})
     if git_path.exists():
-        with open(git_path, encoding="utf-8") as f:
-            for row in csv.DictReader(f):
-                sid = row.get("session_id", "")
-                if sid and row["commit_author"] in OWN_AUTHORS:
-                    g = git_by_session[sid]
-                    g["commits"] += 1
-                    g["additions"] += int(row.get("additions", 0) or 0)
-                    g["deletions"] += int(row.get("deletions", 0) or 0)
+        for row in _unique("git_session_join.csv", COMMIT):
+            sid = row.get("session_id", "")
+            if sid and row["commit_author"] in OWN_AUTHORS:
+                g = git_by_session[sid]
+                g["commits"] += 1
+                g["additions"] += int(row.get("additions", 0) or 0)
+                g["deletions"] += int(row.get("deletions", 0) or 0)
 
     # load fingerprints
     fingerprints = {}
