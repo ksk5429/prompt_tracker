@@ -127,7 +127,8 @@ def merge_sessions():
 
     prompts = Counter(row["session_id"] for row in _unique("jsonl_messages.csv") if int(row["prompt_length"]) > 0)
     for row in _unique("jsonl_session_meta.csv"):
-        first, last = (datetime.fromisoformat(row[f"{end}_timestamp"]) for end in ("first", "last"))
+        first = datetime.fromisoformat(row["first_timestamp"])
+        last = datetime.fromisoformat(row["last_timestamp"] or row["first_timestamp"])  # empty: no answer came
         rows.append({
             "session_id": row["session_id"],
             "project": folder(row["cwd"]),

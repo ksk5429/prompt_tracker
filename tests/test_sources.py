@@ -4,14 +4,17 @@ The session journals hold running totals, once for each folder and day. Adding t
 counted the same messages several times, and they do not know the days before 31 March.
 """
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import derived_metrics  # noqa: E402
 import etl  # noqa: E402
 import generate_interactive as page  # noqa: E402
 
@@ -34,6 +37,17 @@ class Sources(unittest.TestCase):
         self.assertLessEqual(logged, set(days["date"].dt.strftime("%Y-%m-%d")))
         sessions = DATA["sessions"]
         self.assertEqual(set(sessions.loc[sessions["source"] == "logs", "session_id"]), set(meta["session_id"]))
+
+    def test_a_session_without_an_answer_is_counted(self):
+        """Stopped before the first answer: the log has a prompt, but no time of a last answer."""
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(etl, "OUT_DIR", Path(folder)), \
+                mock.patch.object(derived_metrics, "OUT_DIR", Path(folder)):
+            (Path(folder) / "jsonl_messages.csv").write_text("session_id,prompt_length\ns1,12\n", encoding="utf-8")
+            (Path(folder) / "jsonl_session_meta.csv").write_text(
+                "session_id,cwd,first_timestamp,last_timestamp\ns1,,2026-05-01T10:00:00Z,\n", encoding="utf-8")
+            etl.merge_sessions()
+            session = pd.read_csv(Path(folder) / "sessions.csv").iloc[0]
+        self.assertEqual((session["date"], session["duration_min"], session["message_count"]), ("2026-05-01", 0, 1))
 
     def test_the_tools_tab_shows_calls(self):
         calls = table("jsonl_tool_calls.csv")

@@ -259,7 +259,7 @@ def build_timeline_fig(data):
     fig.add_trace(go.Bar(x=df["date"], y=df["session_count"], name="Sessions",
                          marker_color=SEQ[1], opacity=0.6), row=2, col=1)
 
-    # tool calls: the one measure that both parts hold
+    # tool calls
     fig.add_trace(go.Bar(x=df["date"], y=df["tool_call_count"], name="Tool calls",
                          marker_color=SEQ[3], opacity=0.5), row=3, col=1)
 

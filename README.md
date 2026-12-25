@@ -23,7 +23,7 @@ Interactive dashboard tracking Claude Code usage analytics.
 | Projects | Sessions by folder, in total and per week |
 | Tools | Calls by tool, by category, and by tool and folder, from 17 March |
 | Heatmaps | Tool calls per day and by day of the week; sessions by hour to 20 February |
-| Models | Token usage by model and cache efficiency to 20 February; later months are under Costs & Cache |
+| Models | Token usage by model and cache efficiency to 20 February, and one entry of 600 tokens from 31 March; later months are under Costs & Cache |
 | Intelligence | Running total of tool calls, folders worked in, messages per session, prompts per hour |
 | Flows | Most common tool-to-tool transitions, session opening patterns |
 | Fingerprints | Sessions grouped by the tools they use |
@@ -44,10 +44,10 @@ Interactive dashboard tracking Claude Code usage analytics.
 
 - **Tokens** are input plus output, without cache. Up to 20 February they come from Claude Code's own statistics, taken as they are; from 17 March to 17 April from the session logs, each answer once.
 - **Messages** up to 20 February are all messages, from 17 March only prompts, that is, messages of the user with text; these include text that Claude Code adds itself. The two parts cannot be compared.
-- **Tool calls** are the one measure that both parts hold: up to 20 February as the statistics give them, from 17 March from the logs, each call once.
+- **Tool calls** come from the statistics up to 20 February, and from 17 March on from the logs, each call once.
 - **Sessions** are counted on the day they start. The folder is known for 131 of the 202.
 - **Days** are UTC in the logs and local time in the statistics.
-- **Nothing** is recorded between 21 February and 16 March; there the lines stop.
+- **The gap:** messages, sessions, tool calls and tokens were not recorded between 21 February and 16 March; there the lines stop. Commits come from git and have no such gap.
 - **Commits** that were rewritten on another branch count once.
 - **Quality** is a home-made score (tool use, commits, prompt length). It says nothing about whether the work was right.
 
@@ -56,7 +56,7 @@ Interactive dashboard tracking Claude Code usage analytics.
 - Messages, sessions and durations of March and April were sums of running totals: 3,542 messages where the logs hold 1,036 for the same days. The page also left out 17 to 30 March. Both now come from the session logs.
 - The Tools tab counted the journals that named a tool, not the calls: 61 for Bash, where the logs hold 7,198.
 - The tokens of March and April were 1.9 times too high, because every log line of an answer repeats its token count.
-- The cache hit rate was the plain mean of the days (95.4 %). It is now the share of all tokens (98.6 %).
+- The cache hit rate was the plain mean of the days (95.4 %). It is now the share of all input tokens that came from the cache (98.6 %).
 - 15 of my 120 commits were counted twice, and the quality score counted commits of other people.
 - The token and session cards left out part of the period, Opus 4.5 and 4.6 were drawn as one model, and means and areas ran on over weeks without data.
 
